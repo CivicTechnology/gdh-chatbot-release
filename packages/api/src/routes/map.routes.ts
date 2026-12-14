@@ -1,6 +1,7 @@
 import { Router } from "express";
-import { z } from "zod";
+import { optionalAuth } from "@/domains/auth/auth.middleware.js";
 import { executeQuery } from "@/lib/ai/tools/query-ckan.js";
+import { findStoredDataQuery, sendQueryError } from "./stored-data-query.js";
 
 const router = Router();
 
@@ -43,68 +44,13 @@ function getValue(row: Record<string, unknown>, key: string): unknown {
 }
 
 /**
- * POST /api/map/ckan-query
- * Re-executes a stored CKAN query to fetch results
- * This is used when loading a saved chat that has stripped query results
- */
-router.post("/ckan-query", async (req, res) => {
-	const ckanQuerySchema = z.object({
-		datasets: z.array(z.string()).min(1),
-		query: z.string().min(1),
-		outputLimit: z.number().min(1).max(100).default(50),
-	});
-
-	try {
-		const parsed = ckanQuerySchema.safeParse(req.body);
-		if (!parsed.success) {
-			res.status(400).json({ error: "Invalid query", details: parsed.error });
-			return;
-		}
-
-		const { datasets, query, outputLimit } = parsed.data;
-
-		// Execute the query (now async with PostgreSQL)
-		const results = await executeQuery(datasets, query);
-		const totalResults = results.length;
-		const truncated = totalResults > outputLimit;
-
-		res.json({
-			success: true,
-			totalResults,
-			resultsShown: Math.min(totalResults, outputLimit),
-			truncated,
-			results: results.slice(0, outputLimit),
-		});
-	} catch (error) {
-		console.error("[map/ckan-query] Error:", error);
-		res.status(500).json({
-			success: false,
-			error: error instanceof Error ? error.message : "Query execution failed",
-		});
-	}
-});
-
-// Schema for the data query request
-const dataQuerySchema = z.object({
-	datasets: z.array(z.string()).min(1),
-	sql: z.string().min(1),
-	limit: z.number().min(1).optional(),
-});
-
-/**
  * POST /api/map/query
- * Re-executes a stored dataQuery to fetch map markers/polygons
+ * Re-executes a dataQuery stored with a showMap call to fetch map markers/polygons
  * This is used when loading a saved chat that has stripped marker data
  */
-router.post("/query", async (req, res) => {
+router.post("/query", optionalAuth, async (req, res) => {
 	try {
-		const parsed = dataQuerySchema.safeParse(req.body);
-		if (!parsed.success) {
-			res.status(400).json({ error: "Invalid query", details: parsed.error });
-			return;
-		}
-
-		const { datasets, sql, limit } = parsed.data;
+		const { datasets, sql, limit } = await findStoredDataQuery(req, "tool-showMap");
 
 		// Execute the query (now async with PostgreSQL)
 		const results = await executeQuery(datasets, sql);
@@ -191,10 +137,7 @@ router.post("/query", async (req, res) => {
 			},
 		});
 	} catch (error) {
-		console.error("[map/query] Error:", error);
-		const errorMessage =
-			error instanceof Error ? error.message : "Query execution failed";
-		res.status(500).json({ error: errorMessage });
+		sendQueryError(res, "map/query", error);
 	}
 });
 

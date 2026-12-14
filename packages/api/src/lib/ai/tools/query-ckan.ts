@@ -2,6 +2,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { createEmbedding } from "../embeddings.js";
+import { validateCkanQuery } from "./ckan-query-guard.js";
 
 // Cache for available datasets (refreshed periodically)
 let cachedDatasets: string[] | null = null;
@@ -62,118 +63,50 @@ export async function validateDatasets(datasets: string[]): Promise<void> {
 	}
 }
 
-/**
- * Validate that a query is read-only
- * SECURITY: Only allows SELECT queries, blocks all write operations
- */
-function validateReadOnlyQuery(query: string): void {
-	const normalized = query.trim().toLowerCase();
-
-	// Must start with SELECT or WITH (CTEs)
-	if (!normalized.startsWith("select") && !normalized.startsWith("with")) {
-		throw new Error("Alleen SELECT queries zijn toegestaan");
-	}
-
-	// Block dangerous keywords
-	// SECURITY: Extended blocklist to prevent SQL injection and DoS attacks
-	const forbidden = [
-		// Write operations
-		"insert",
-		"update",
-		"delete",
-		"drop",
-		"alter",
-		"create",
-		"truncate",
-		// Permission operations
-		"grant",
-		"revoke",
-		// Execution operations
-		"exec",
-		"execute",
-		"call",
-		// File operations
-		"into outfile",
-		"into dumpfile",
-		"load_file",
-		"copy",
-		// Dangerous PostgreSQL functions
-		"pg_sleep",
-		"pg_read_file",
-		"pg_write_file",
-		"pg_ls_dir",
-		// Transaction/session manipulation
-		"set role",
-		"reset role",
-		"set session",
-		// Maintenance operations
-		"vacuum",
-		"analyze",
-		"cluster",
-		"reindex",
-		// Procedural code
-		"do",
-		"prepare",
-		"deallocate",
-		// Transaction control (outside of our managed transaction)
-		"begin",
-		"commit",
-		"rollback",
-		"savepoint",
-	];
-
-	// Block anonymous code blocks ($$...$$)
-	if (normalized.includes("$$")) {
-		throw new Error("Anonymous code blocks ($$) zijn niet toegestaan");
-	}
-
-	for (const keyword of forbidden) {
-		// Check for keyword as a separate word (not part of a column name)
-		const regex = new RegExp(`\\b${keyword}\\b`, "i");
-		if (regex.test(normalized)) {
-			throw new Error(`Query bevat verboden keyword: ${keyword}`);
-		}
-	}
-}
+/** `WITH` of `WITH RECURSIVE` aan het begin van een query. */
+const WITH_PREFIX = /^with(\s+recursive)?\s+/i;
 
 /**
  * Execute a read-only query against the CKAN data in PostgreSQL
- * SECURITY: Uses READ ONLY transaction mode and validates query
+ * SECURITY: validates the query against the datasets and runs it READ ONLY
  */
 export async function executeQuery(
 	datasets: string[],
 	query: string,
 ): Promise<unknown[]> {
-	// Validate the query is read-only
-	validateReadOnlyQuery(query);
-
 	// Validate that all requested datasets exist
+	if (datasets.length === 0) {
+		throw new Error("Geef minimaal één dataset op in 'datasets'");
+	}
 	await validateDatasets(datasets);
+
+	// SECURITY: alleen één SELECT op deze datasets, met toegestane functies
+	await validateCkanQuery(query, datasets);
 
 	// Execute in a read-only transaction with timeout
 	const QUERY_TIMEOUT_SECONDS = 10;
 
-	// Build the full query with CTEs upfront for better error logging
-	let fullQuery = query;
-	const ctes: string[] = [];
-	for (const dataset of datasets) {
-		ctes.push(`
+	// Elke dataset is een CTE die voor de query komt, of vooraan in zijn eigen WITH.
+	const ctes = datasets
+		.map(
+			(dataset) => `
 			"${dataset}" AS (
 				SELECT r.data::jsonb as data, r.geometry
 				FROM "CkanRecord" r
 				JOIN "CkanDataset" d ON r."datasetId" = d.id
 				WHERE d.name = '${dataset}'
 			)
-		`);
-	}
-
-	if (ctes.length > 0) {
-		const normalizedQuery = fullQuery.trim().toLowerCase();
-		if (normalizedQuery.startsWith("select")) {
-			fullQuery = `WITH ${ctes.join(", ")} ${fullQuery}`;
-		} else if (normalizedQuery.startsWith("with")) {
-			fullQuery = fullQuery.replace(/^with\s+/i, `WITH ${ctes.join(", ")}, `);
-		}
+		`,
+		)
+		.join(", ");
+	const trimmedQuery = query.trim();
+	let fullQuery: string;
+	if (/^select\b/i.test(trimmedQuery)) {
+		fullQuery = `WITH ${ctes} ${trimmedQuery}`;
+	} else if (WITH_PREFIX.test(trimmedQuery)) {
+		fullQuery = trimmedQuery.replace(WITH_PREFIX, `WITH$1 ${ctes}, `);
+	} else {
+		throw new Error("Een query moet met SELECT of WITH beginnen");
 	}
 
 	try {

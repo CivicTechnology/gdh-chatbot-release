@@ -31,6 +31,7 @@ type ToolPartInput = {
 };
 
 type ToolsSectionProps = {
+  messageId: string;
   parts: ToolPartInput[];
   toolsSummary: string | null;
   sendMessage: UseChatHelpers<ChatMessage>["sendMessage"];
@@ -124,6 +125,7 @@ type ToolGroup = {
  * so multiple visuals result in multiple sections.
  */
 export function ToolsSection({
+  messageId,
   parts,
   toolsSummary,
   sendMessage,
@@ -162,9 +164,21 @@ export function ToolsSection({
         if (type === "tool-getWeather") {
           visualOutput = <WeatherVisual key={part.toolCallId} part={part} />;
         } else if (type === "tool-showMap") {
-          visualOutput = <MapVisual key={part.toolCallId} part={part} />;
+          visualOutput = (
+            <MapVisual
+              key={part.toolCallId}
+              messageId={messageId}
+              part={part}
+            />
+          );
         } else if (type === "tool-showTable") {
-          visualOutput = <TableVisual key={part.toolCallId} part={part} />;
+          visualOutput = (
+            <TableVisual
+              key={part.toolCallId}
+              messageId={messageId}
+              part={part}
+            />
+          );
         } else if (type === "tool-checkSubsidieEligibility") {
           visualOutput = (
             <EligibilityVisual
@@ -202,7 +216,7 @@ export function ToolsSection({
     }
 
     return groups;
-  }, [parts, sendMessage, status]);
+  }, [parts, sendMessage, status, messageId]);
 
   if (toolGroups.length === 0) {
     return null;
@@ -240,8 +254,11 @@ function WeatherVisual({ part }: { part: ToolPartInput }) {
   );
 }
 
+// De server zoekt de opgeslagen query zelf op bij dit bericht en deze tool-aanroep
+type StoredVisualProps = { messageId: string; part: ToolPartInput };
+
 // Map visual output component with data fetching logic
-function MapVisual({ part }: { part: ToolPartInput }) {
+function MapVisual({ messageId, part }: StoredVisualProps) {
   const state = part.state;
   const output = part.output as MapOutput | undefined;
 
@@ -280,11 +297,15 @@ function MapVisual({ part }: { part: ToolPartInput }) {
       setIsFetching(true);
       try {
         const results = await Promise.all(
-          normalizedQueries.map((query) =>
+          normalizedQueries.map((_query, index) =>
             fetch("/api/map/query", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(query),
+              body: JSON.stringify({
+                messageId,
+                toolCallId: part.toolCallId,
+                index,
+              }),
             }).then((res) => (res.ok ? res.json() : null))
           )
         );
@@ -315,7 +336,15 @@ function MapVisual({ part }: { part: ToolPartInput }) {
     };
 
     fetchMapData();
-  }, [needsFetch, isFetching, fetchedData, fetchFailed, normalizedQueries]);
+  }, [
+    needsFetch,
+    isFetching,
+    fetchedData,
+    fetchFailed,
+    normalizedQueries,
+    messageId,
+    part.toolCallId,
+  ]);
 
   // Stabilize map props
   // biome-ignore lint/correctness/useExhaustiveDependencies: using JSON.stringify for deep comparison
@@ -434,7 +463,7 @@ function ComparisonVisual({
 }
 
 // Table visual output component with data fetching logic
-function TableVisual({ part }: { part: ToolPartInput }) {
+function TableVisual({ messageId, part }: StoredVisualProps) {
   const state = part.state;
   const output = part.output as TableOutput | undefined;
 
@@ -460,13 +489,10 @@ function TableVisual({ part }: { part: ToolPartInput }) {
     const fetchTableData = async () => {
       setIsFetching(true);
       try {
-        const query = output?.dataQuery;
-        if (!query) return;
-
         const response = await fetch("/api/table/query", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(query),
+          body: JSON.stringify({ messageId, toolCallId: part.toolCallId }),
         });
 
         if (!response.ok) {
@@ -488,7 +514,14 @@ function TableVisual({ part }: { part: ToolPartInput }) {
     };
 
     fetchTableData();
-  }, [needsFetch, isFetching, fetchedData, fetchFailed, output?.dataQuery]);
+  }, [
+    needsFetch,
+    isFetching,
+    fetchedData,
+    fetchFailed,
+    messageId,
+    part.toolCallId,
+  ]);
 
   // Stabilize table props
   const stableTableProps = useMemo(() => {

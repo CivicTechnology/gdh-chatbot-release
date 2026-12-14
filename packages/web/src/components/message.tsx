@@ -263,6 +263,7 @@ const PurePreviewMessage = ({
           {/* Render tool status section */}
           {toolParts.length > 0 && (
             <ToolsSection
+              messageId={message.id}
               parts={toolParts}
               sendMessage={sendMessage}
               status={status}
