@@ -1,15 +1,9 @@
 import { Router } from "express";
-import { z } from "zod";
+import { optionalAuth } from "@/domains/auth/auth.middleware.js";
 import { executeQuery } from "@/lib/ai/tools/query-ckan.js";
+import { findStoredDataQuery, sendQueryError } from "./stored-data-query.js";
 
 const router = Router();
-
-// Schema for the data query request
-const dataQuerySchema = z.object({
-	datasets: z.array(z.string()).min(1),
-	sql: z.string().min(1),
-	limit: z.number().min(1).optional(),
-});
 
 /**
  * Extract column definitions from query results
@@ -28,18 +22,12 @@ function extractColumns(
 
 /**
  * POST /api/table/query
- * Re-executes a stored dataQuery to fetch table rows
+ * Re-executes the dataQuery stored with a showTable call to fetch table rows
  * This is used when loading a saved chat that has stripped row data
  */
-router.post("/query", async (req, res) => {
+router.post("/query", optionalAuth, async (req, res) => {
 	try {
-		const parsed = dataQuerySchema.safeParse(req.body);
-		if (!parsed.success) {
-			res.status(400).json({ error: "Invalid query", details: parsed.error });
-			return;
-		}
-
-		const { datasets, sql, limit } = parsed.data;
+		const { datasets, sql, limit } = await findStoredDataQuery(req, "tool-showTable");
 
 		// Execute the query
 		const results = await executeQuery(datasets, sql);
@@ -60,10 +48,7 @@ router.post("/query", async (req, res) => {
 			truncated,
 		});
 	} catch (error) {
-		console.error("[table/query] Error:", error);
-		const errorMessage =
-			error instanceof Error ? error.message : "Query execution failed";
-		res.status(500).json({ error: errorMessage });
+		sendQueryError(res, "table/query", error);
 	}
 });
 
