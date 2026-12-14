@@ -142,7 +142,7 @@ export function PureMessageActions({
         comment: input.comment,
         chatShared: input.chatShared,
       });
-      toast.success("Bedankt voor uw feedback!");
+      toast.success("Bedankt voor je feedback!");
     } catch {
       toast.error("Feedback versturen mislukt.");
     }
@@ -157,6 +157,10 @@ export function PureMessageActions({
         <Action onClick={handleCopy} tooltip="Kopiëren">
           <CopyIcon size={14} />
         </Action>
+
+        <span className="mr-1 ml-2 text-muted-foreground text-xs">
+          {feedback ? "Bedankt voor je reactie" : "Was dit antwoord nuttig?"}
+        </span>
 
         <Action
           aria-pressed={isUpvoted}
